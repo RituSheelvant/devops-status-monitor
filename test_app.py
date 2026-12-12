@@ -1,10 +1,12 @@
 ﻿import pytest
-from app import app
+import app as status_app
 
 @pytest.fixture
-def client():
-    app.config["TESTING"] = True
-    with app.test_client() as client:
+def client(tmp_path, monkeypatch):
+    monkeypatch.setattr(status_app, "DB_PATH", str(tmp_path / "test_services.db"))
+    status_app.init_db()
+    status_app.app.config["TESTING"] = True
+    with status_app.app.test_client() as client:
         yield client
 
 def test_health_endpoint(client):

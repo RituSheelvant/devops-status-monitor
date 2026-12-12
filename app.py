@@ -1,5 +1,6 @@
 ﻿import os
 import time
+import sqlite3
 import logging
 from datetime import datetime, timezone
 from flask import Flask, request, jsonify, render_template_string
@@ -7,6 +8,7 @@ from flask import Flask, request, jsonify, render_template_string
 app = Flask(__name__)
 START_TIME = time.time()
 METRICS = {"requests_total": 0, "errors_total": 0}
+DB_PATH = os.environ.get("DB_PATH", "data/services.db")
 
 os.makedirs("logs", exist_ok=True)
 logging.basicConfig(
@@ -18,11 +20,43 @@ logging.basicConfig(
     ]
 )
 
-SERVICES = [
-    {"id": 1, "name": "Authentication API", "status": "Operational", "latency_ms": 42},
-    {"id": 2, "name": "Student Portal DB", "status": "Operational", "latency_ms": 18},
-    {"id": 3, "name": "Notification Worker", "status": "Degraded", "latency_ms": 310},
-]
+def get_db():
+    db_dir = os.path.dirname(DB_PATH)
+    if db_dir:
+        os.makedirs(db_dir, exist_ok=True)
+    conn = sqlite3.connect(DB_PATH)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+def init_db():
+    with get_db() as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS services (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL,
+                status TEXT NOT NULL,
+                latency_ms INTEGER NOT NULL
+            )
+            """
+        )
+        count = conn.execute("SELECT COUNT(*) FROM services").fetchone()[0]
+        if count == 0:
+            conn.executemany(
+                "INSERT INTO services (name, status, latency_ms) VALUES (?, ?, ?)",
+                [
+                    ("Authentication API", "Operational", 42),
+                    ("Student Portal DB", "Operational", 18),
+                    ("Notification Worker", "Degraded", 310),
+                ]
+            )
+        conn.commit()
+
+def fetch_services():
+    init_db()
+    with get_db() as conn:
+        rows = conn.execute("SELECT id, name, status, latency_ms FROM services ORDER BY id").fetchall()
+        return [dict(r) for r in rows]
 
 DASHBOARD_HTML = """
 <!doctype html>
@@ -83,14 +117,16 @@ def track_request():
 @app.route("/")
 def index():
     logging.info("Dashboard viewed from %s", request.remote_addr)
-    return render_template_string(DASHBOARD_HTML, services=SERVICES)
+    return render_template_string(DASHBOARD_HTML, services=fetch_services())
 
 @app.route("/api/services", methods=["GET"])
 def get_services():
-    return jsonify({"count": len(SERVICES), "services": SERVICES}), 200
+    services = fetch_services()
+    return jsonify({"count": len(services), "services": services}), 200
 
 @app.route("/services", methods=["POST"])
 def add_service():
+    init_db()
     data = request.get_json(silent=True) or request.form
     name = (data.get("name") or "").strip()
     status = (data.get("status") or "Operational").strip()
@@ -98,12 +134,17 @@ def add_service():
         METRICS["errors_total"] += 1
         logging.warning("Rejected empty service registration")
         return jsonify({"error": "Service name is required"}), 400
-    entry = {"id": len(SERVICES) + 1, "name": name, "status": status, "latency_ms": 25}
-    SERVICES.append(entry)
+    with get_db() as conn:
+        cur = conn.execute(
+            "INSERT INTO services (name, status, latency_ms) VALUES (?, ?, ?)",
+            (name, status, 25)
+        )
+        conn.commit()
+        entry = {"id": cur.lastrowid, "name": name, "status": status, "latency_ms": 25}
     logging.info("Registered service '%s' with status '%s'", name, status)
     if request.is_json:
         return jsonify(entry), 201
-    return render_template_string(DASHBOARD_HTML, services=SERVICES), 201
+    return render_template_string(DASHBOARD_HTML, services=fetch_services()), 201
 
 @app.route("/health")
 def health():
@@ -119,8 +160,10 @@ def metrics():
         "uptime_seconds": round(time.time() - START_TIME, 2),
         "requests_total": METRICS["requests_total"],
         "errors_total": METRICS["errors_total"],
-        "monitored_services": len(SERVICES)
+        "monitored_services": len(fetch_services())
     }), 200
+
+init_db()
 
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 8080))
