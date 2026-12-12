@@ -3,7 +3,7 @@ import time
 import sqlite3
 import logging
 from datetime import datetime, timezone
-from flask import Flask, request, jsonify, render_template_string
+from flask import Flask, request, jsonify, render_template_string, redirect, url_for
 
 app = Flask(__name__)
 START_TIME = time.time()
@@ -34,7 +34,7 @@ def init_db():
             """
             CREATE TABLE IF NOT EXISTS services (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
-                name TEXT NOT NULL,
+                name TEXT NOT NULL UNIQUE,
                 status TEXT NOT NULL,
                 latency_ms INTEGER NOT NULL
             )
@@ -124,8 +124,10 @@ def get_services():
     services = fetch_services()
     return jsonify({"count": len(services), "services": services}), 200
 
-@app.route("/services", methods=["POST"])
+@app.route("/services", methods=["GET", "POST"])
 def add_service():
+    if request.method == "GET":
+        return redirect(url_for("index"))
     init_db()
     data = request.get_json(silent=True) or request.form
     name = (data.get("name") or "").strip()
@@ -135,16 +137,22 @@ def add_service():
         logging.warning("Rejected empty service registration")
         return jsonify({"error": "Service name is required"}), 400
     with get_db() as conn:
-        cur = conn.execute(
-            "INSERT INTO services (name, status, latency_ms) VALUES (?, ?, ?)",
-            (name, status, 25)
-        )
+        existing = conn.execute("SELECT id FROM services WHERE LOWER(name) = LOWER(?)", (name,)).fetchone()
+        if existing:
+            conn.execute("UPDATE services SET status = ?, latency_ms = 25 WHERE id = ?", (status, existing["id"]))
+            row_id = existing["id"]
+        else:
+            cur = conn.execute(
+                "INSERT INTO services (name, status, latency_ms) VALUES (?, ?, ?)",
+                (name, status, 25)
+            )
+            row_id = cur.lastrowid
         conn.commit()
-        entry = {"id": cur.lastrowid, "name": name, "status": status, "latency_ms": 25}
-    logging.info("Registered service '%s' with status '%s'", name, status)
+        entry = {"id": row_id, "name": name, "status": status, "latency_ms": 25}
+    logging.info("Upserted service '%s' with status '%s'", name, status)
     if request.is_json:
         return jsonify(entry), 201
-    return render_template_string(DASHBOARD_HTML, services=fetch_services()), 201
+    return redirect(url_for("index"))
 
 @app.route("/health")
 def health():
