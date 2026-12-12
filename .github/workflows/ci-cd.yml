@@ -1,4 +1,4 @@
-﻿name: End-to-End DevOps CI/CD Pipeline
+﻿name: End-to-End DevOps CI Pipeline
 
 on:
   push:
@@ -51,30 +51,3 @@ jobs:
           sleep 4
           curl -f http://localhost:8080/health
           docker rm -f monitor-smoke
-
-  deploy:
-    needs: containerize
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Deploy Container to AWS EC2 via SSH
-        uses: appleboy/ssh-action@v1.2.0
-        with:
-          host: ${{ secrets.EC2_HOST }}
-          username: ec2-user
-          key: ${{ secrets.EC2_SSH_KEY }}
-          script: |
-            sudo dnf install -y docker git
-            sudo systemctl enable --now docker
-            sudo usermod -aG docker ec2-user || true
-            if [ ! -d /opt/devops-status-monitor ]; then
-              sudo git clone https://github.com/${{ github.repository }}.git /opt/devops-status-monitor
-              sudo chown -R ec2-user:ec2-user /opt/devops-status-monitor
-            fi
-            cd /opt/devops-status-monitor
-            git pull origin main
-            sudo docker build -t devops-status-monitor:latest .
-            sudo docker rm -f devops-status-monitor || true
-            sudo docker run -d --name devops-status-monitor --restart always -p 8080:8080 devops-status-monitor:latest
-            sleep 4
-            curl -f http://localhost:8080/health
