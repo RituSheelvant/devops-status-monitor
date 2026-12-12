@@ -1,0 +1,80 @@
+﻿name: End-to-End DevOps CI/CD Pipeline
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install Dependencies & Security Tools
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pytest bandit pip-audit
+
+      - name: Run Automated Unit & API Tests (Pytest)
+        run: pytest -v
+
+      - name: Run Static Code Security Scan (Bandit)
+        run: bandit -r app.py
+
+      - name: Run Dependency Vulnerability Scan (pip-audit)
+        run: pip-audit
+
+  containerize:
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Build Docker Image
+        run: docker build -t devops-status-monitor:${{ github.sha }} -t devops-status-monitor:latest .
+
+      - name: Smoke Test Container Healthcheck
+        run: |
+          docker run -d --name monitor-smoke -p 8080:8080 devops-status-monitor:latest
+          sleep 4
+          curl -f http://localhost:8080/health
+          docker rm -f monitor-smoke
+
+  deploy:
+    needs: containerize
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy Container to AWS EC2 via SSH
+        uses: appleboy/ssh-action@v1.2.0
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ec2-user
+          key: ${{ secrets.EC2_SSH_KEY }}
+          script: |
+            sudo dnf install -y docker git
+            sudo systemctl enable --now docker
+            sudo usermod -aG docker ec2-user || true
+            if [ ! -d /opt/devops-status-monitor ]; then
+              sudo git clone https://github.com/${{ github.repository }}.git /opt/devops-status-monitor
+              sudo chown -R ec2-user:ec2-user /opt/devops-status-monitor
+            fi
+            cd /opt/devops-status-monitor
+            git pull origin main
+            sudo docker build -t devops-status-monitor:latest .
+            sudo docker rm -f devops-status-monitor || true
+            sudo docker run -d --name devops-status-monitor --restart always -p 8080:8080 devops-status-monitor:latest
+            sleep 4
+            curl -f http://localhost:8080/health
